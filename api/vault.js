@@ -77,9 +77,20 @@ function renderEntries(entries) {
 }
 
 function getConfiguration(env = process.env) {
-  const passphrase = env.VAULT_PASSPHRASE;
-  if (typeof passphrase !== 'string' || passphrase.length === 0) return { missing: true };
-  if (passphrase.length < 32 || Buffer.byteLength(passphrase, 'utf8') > 4096) return { invalid: true };
+  const { VAULT_PASSPHRASE: legacy, VAULT_PASSWORDS_JSON: list, VAULT_TEMP_PASSWORD: temporary, VAULT_SESSION_SECRET: signingKey } = env;
+  if (!legacy && list === undefined && temporary === undefined) return { missing: true };
+  const strong = value => typeof value === 'string' && value.length >= 32 && Buffer.byteLength(value, 'utf8') <= 4096;
+  if ((list !== undefined || temporary !== undefined) && !strong(signingKey)) return { invalid: true };
+  if (legacy !== undefined && !strong(legacy)) return { invalid: true };
+  if (temporary !== undefined && (typeof temporary !== 'string' || !temporary || Buffer.byteLength(temporary, 'utf8') > 4096)) return { invalid: true };
+  let passwords = legacy ? [legacy] : [];
+  if (list !== undefined) {
+    try {
+      const parsed = JSON.parse(list);
+      if (!Array.isArray(parsed) || parsed.length > 50 || !parsed.every(strong)) return { invalid: true };
+      passwords.push(...parsed);
+    } catch { return { invalid: true }; }
+  }
   let entries = [];
   if (env.VAULT_ENTRIES_JSON !== undefined) {
     if (typeof env.VAULT_ENTRIES_JSON !== 'string') return { invalid: true };
@@ -96,7 +107,14 @@ function getConfiguration(env = process.env) {
       return { invalid: true };
     }
   }
-  return { passphrase, entries };
+  // The temporary password is for the empty vault only. Changing the allowed list invalidates old sessions.
+  if (!entries.length && temporary !== undefined) passwords.push(temporary);
+  if (!passwords.length) return { missing: true };
+  passwords = [...new Set(passwords)].sort();
+  const sessionKey = signingKey
+    ? crypto.createHmac('sha256', signingKey).update('vault-password-set:').update(JSON.stringify(passwords)).digest()
+    : legacy;
+  return { passwords, sessionKey, entries };
 }
 
 function hmac(secret, payload) {
@@ -209,7 +227,7 @@ async function handler(req, res) {
 
   if (method === 'GET' || method === 'HEAD') {
     const token = cookieValue(req, COOKIE_NAME);
-    if (validToken(token, config.passphrase)) {
+    if (validToken(token, config.sessionKey)) {
       const result = renderEntries(config.entries);
       send(res, result.status, result.html);
     } else {
@@ -254,13 +272,17 @@ async function handler(req, res) {
     return;
   }
   const candidate = crypto.createHash('sha256').update(passwords[0]).digest();
-  const expected = crypto.createHash('sha256').update(config.passphrase).digest();
-  if (!crypto.timingSafeEqual(candidate, expected)) {
+  let match = 0;
+  for (const password of config.passwords) {
+    const expected = crypto.createHash('sha256').update(password).digest();
+    match |= Number(crypto.timingSafeEqual(candidate, expected));
+  }
+  if (!match) {
     const result = renderLocked('That passphrase did not unlock the Vault. Please try again.');
     send(res, result.status, result.html);
     return;
   }
-  const token = createToken(config.passphrase);
+  const token = createToken(config.sessionKey);
   const result = renderEntries(config.entries);
   send(res, result.status, result.html, { 'Set-Cookie': `${COOKIE_NAME}=${token}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; Secure; SameSite=Strict` });
 }

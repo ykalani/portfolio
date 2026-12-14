@@ -10,9 +10,9 @@ const SECRET = 'synthetic-test-passphrase-that-is-never-a-production-secret';
 const PRIVATE_MARKER = 'synthetic private writing marker';
 
 async function withServer(run, env = {}) {
-  const previous = { VAULT_PASSPHRASE: process.env.VAULT_PASSPHRASE, VAULT_ENTRIES_JSON: process.env.VAULT_ENTRIES_JSON };
-  delete process.env.VAULT_PASSPHRASE;
-  delete process.env.VAULT_ENTRIES_JSON;
+  const keys = ['VAULT_PASSPHRASE', 'VAULT_PASSWORDS_JSON', 'VAULT_TEMP_PASSWORD', 'VAULT_SESSION_SECRET', 'VAULT_ENTRIES_JSON'];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
   Object.assign(process.env, env);
   const server = http.createServer((req, res) => handler(req, res));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -20,8 +20,10 @@ async function withServer(run, env = {}) {
   try { await run(base); }
   finally {
     await new Promise(resolve => server.close(resolve));
-    if (previous.VAULT_PASSPHRASE === undefined) delete process.env.VAULT_PASSPHRASE; else process.env.VAULT_PASSPHRASE = previous.VAULT_PASSPHRASE;
-    if (previous.VAULT_ENTRIES_JSON === undefined) delete process.env.VAULT_ENTRIES_JSON; else process.env.VAULT_ENTRIES_JSON = previous.VAULT_ENTRIES_JSON;
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
   }
 }
 
@@ -131,4 +133,44 @@ test('cross-origin login does not issue a session', async () => {
     assert.equal(response.headers.get('set-cookie'), null);
     assert.doesNotMatch(await response.text(), new RegExp(PRIVATE_MARKER));
   }, configured);
+});
+
+const signingKey = 'synthetic-signing-secret-separate-from-all-passwords';
+const anotherPassword = 'another-synthetic-long-test-password';
+test('two strong passwords unlock the same vault and removal revokes existing sessions', async () => {
+  await withServer(async base => {
+    const cookies = [];
+    for (const password of [SECRET, anotherPassword]) {
+      const response = await post(base, { action: 'login', passphrase: password });
+      assert.match(await response.text(), /synthetic private writing marker/);
+      cookies.push(response.headers.get('set-cookie').split(';')[0]);
+    }
+    process.env.VAULT_PASSWORDS_JSON = JSON.stringify([SECRET]);
+    const oldSession = await fetch(base + '/vault', { headers: { cookie: cookies[1] } });
+    assert.doesNotMatch(await oldSession.text(), /synthetic private writing marker/);
+    assert.equal((await post(base, { action: 'login', passphrase: anotherPassword })).headers.get('set-cookie'), null);
+  }, { VAULT_SESSION_SECRET: signingKey, VAULT_PASSWORDS_JSON: JSON.stringify([SECRET, anotherPassword]), VAULT_ENTRIES_JSON: configured.VAULT_ENTRIES_JSON });
+});
+
+test('temporary password unlocks an empty vault but cannot see future entries', async () => {
+  await withServer(async base => {
+    const fields = { action: 'login', passphrase: 'demo-only' };
+    const response = await post(base, fields);
+    assert.match(await response.text(), /There are no entries here yet/);
+    const cookie = response.headers.get('set-cookie').split(';')[0];
+    process.env.VAULT_ENTRIES_JSON = configured.VAULT_ENTRIES_JSON;
+    assert.equal((await post(base, fields)).headers.get('set-cookie'), null);
+    const oldSession = await fetch(base + '/vault', { headers: { cookie } });
+    assert.doesNotMatch(await oldSession.text(), /synthetic private writing marker/);
+    const strongLogin = await post(base, { action: 'login', passphrase: SECRET });
+    assert.match(await strongLogin.text(), /synthetic private writing marker/);
+  }, { VAULT_SESSION_SECRET: signingKey, VAULT_TEMP_PASSWORD: 'demo-only', VAULT_PASSWORDS_JSON: JSON.stringify([SECRET]) });
+});
+
+test('invalid password list or missing signing key fails closed', () => {
+  const { getConfiguration } = handler._test;
+  for (const list of ['oops', '{}', '["weak"]']) {
+    assert.deepEqual(getConfiguration({ VAULT_PASSWORDS_JSON: list, VAULT_SESSION_SECRET: signingKey }), { invalid: true });
+  }
+  assert.deepEqual(getConfiguration({ VAULT_TEMP_PASSWORD: 'demo-only' }), { invalid: true });
 });
