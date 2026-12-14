@@ -95,7 +95,10 @@ test('logged-out and direct function requests never disclose private entries', a
       const response = await fetch(`${base}${path}`);
       const body = await response.text();
       assert.equal(response.status, path === '/vault' ? 200 : 404);
-      if (path === '/vault') assert.match(body, /The Vault/);
+      if (path === '/vault') {
+        assert.match(body, /The Vault/);
+        assert.equal(response.headers.get('referrer-policy'), 'same-origin');
+      }
       else assert.equal(body, 'Not found');
       assert.doesNotMatch(body, new RegExp(PRIVATE_MARKER));
     }
