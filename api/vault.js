@@ -186,6 +186,10 @@ function clearCookie() {
 }
 
 async function handler(req, res) {
+  if (typeof req.url !== 'string' || req.url.split('?')[0] !== '/vault') {
+    send(res, 404, 'Not found', { 'Content-Type': 'text/plain; charset=utf-8' });
+    return;
+  }
   const method = String(req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD' && method !== 'POST') {
     send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD, POST' });

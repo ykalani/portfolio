@@ -2,6 +2,9 @@
   "cleanUrls": true,
   "functions": { "api/index.js": { "includeFiles": "old.html" } },
   "redirects": [
+    { "source": "/postcardfolio/vault", "destination": "/404", "permanent": false },
+    { "source": "/postcardfolio/vault.html", "destination": "/404", "permanent": false },
+    { "source": "/vault.html", "destination": "/404", "permanent": false },
     { "source": "/postcardfolio/", "destination": "/", "permanent": true },
     { "source": "/postcardfolio/:path*", "destination": "/:path*", "permanent": true },
     { "source": "/experience", "destination": "/experiences", "permanent": true },

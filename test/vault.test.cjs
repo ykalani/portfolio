@@ -34,7 +34,7 @@ const configured = { VAULT_PASSPHRASE: SECRET, VAULT_ENTRIES_JSON: JSON.stringif
 
 test('missing passphrase fails closed with setup state and no private bytes', async () => {
   await withServer(async base => {
-    const response = await fetch(`${base}/api/vault`);
+    const response = await fetch(`${base}/vault`);
     const body = await response.text();
     assert.equal(response.status, 503);
     assert.match(body, /Not set up yet/);
@@ -68,7 +68,7 @@ test('valid session receives escaped private text and secure session cookie', as
     assert.match(cookie, /Secure/);
     assert.match(cookie, /SameSite=Strict/);
     const session = cookie.match(/__Host-vault_session=([^;]+)/)[1];
-    const authorized = await fetch(`${base}/api/vault`, { headers: { cookie: `__Host-vault_session=${session}` } });
+    const authorized = await fetch(`${base}/vault`, { headers: { cookie: `__Host-vault_session=${session}` } });
     assert.match(await authorized.text(), /synthetic private writing marker/);
   }, configured);
 });
@@ -78,7 +78,7 @@ test('expired and modified tokens do not authorize and receive no private bytes'
     const expired = createToken(SECRET, Math.floor(Date.now() / 1000) - 1);
     const modified = createToken(SECRET).replace(/.$/, character => character === 'a' ? 'b' : 'a');
     for (const token of [expired, modified]) {
-      const response = await fetch(`${base}/api/vault`, { headers: { cookie: `__Host-vault_session=${token}` } });
+      const response = await fetch(`${base}/vault`, { headers: { cookie: `__Host-vault_session=${token}` } });
       const body = await response.text();
       assert.equal(response.status, 200);
       assert.match(body, /Enter the shared passphrase/);
@@ -89,11 +89,12 @@ test('expired and modified tokens do not authorize and receive no private bytes'
 
 test('logged-out and direct function requests never disclose private entries', async () => {
   await withServer(async base => {
-    for (const path of ['/vault', '/api/vault']) {
+    for (const path of ['/vault', '/api/vault', '/vault.html', '/vault/', '/postcardfolio/vault']) {
       const response = await fetch(`${base}${path}`);
       const body = await response.text();
-      assert.equal(response.status, 200);
-      assert.match(body, /The Vault/);
+      assert.equal(response.status, path === '/vault' ? 200 : 404);
+      if (path === '/vault') assert.match(body, /The Vault/);
+      else assert.equal(body, 'Not found');
       assert.doesNotMatch(body, new RegExp(PRIVATE_MARKER));
     }
   }, configured);
@@ -101,7 +102,7 @@ test('logged-out and direct function requests never disclose private entries', a
 
 test('malformed private store fails closed', async () => {
   await withServer(async base => {
-    const response = await fetch(`${base}/api/vault`);
+    const response = await fetch(`${base}/vault`);
     assert.equal(response.status, 503);
     assert.match(await response.text(), /Temporarily unavailable/);
   }, { VAULT_PASSPHRASE: SECRET, VAULT_ENTRIES_JSON: '{bad json' });
