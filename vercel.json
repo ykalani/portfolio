@@ -14,6 +14,7 @@
     { "source": "/:directory(scenes|landscapes|ui)/:path*", "destination": "https://postcardfolio.vercel.app/:directory/:path*" },
     { "source": "/assets/:scene(banff|beaumont|great-sand-dunes|hawaii-volcanoes|olympic|sleeping-bear)/:path*", "destination": "https://postcardfolio.vercel.app/assets/:scene/:path*" },
     { "source": "/assets/:file(yosemite-.*|cloud-curtain-.*|pfp_stamp.webp)", "destination": "https://postcardfolio.vercel.app/assets/:file" },
+    { "source": "/vault", "destination": "/api/vault" },
     { "source": "/(.*)", "destination": "/api/index" }
   ]
 }

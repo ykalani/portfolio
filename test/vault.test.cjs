@@ -1,0 +1,133 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const handler = require('../api/vault.js');
+const { createToken } = handler._test;
+
+const SECRET = 'synthetic-test-passphrase-that-is-never-a-production-secret';
+const PRIVATE_MARKER = 'synthetic private writing marker';
+
+async function withServer(run, env = {}) {
+  const previous = { VAULT_PASSPHRASE: process.env.VAULT_PASSPHRASE, VAULT_ENTRIES_JSON: process.env.VAULT_ENTRIES_JSON };
+  delete process.env.VAULT_PASSPHRASE;
+  delete process.env.VAULT_ENTRIES_JSON;
+  Object.assign(process.env, env);
+  const server = http.createServer((req, res) => handler(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try { await run(base); }
+  finally {
+    await new Promise(resolve => server.close(resolve));
+    if (previous.VAULT_PASSPHRASE === undefined) delete process.env.VAULT_PASSPHRASE; else process.env.VAULT_PASSPHRASE = previous.VAULT_PASSPHRASE;
+    if (previous.VAULT_ENTRIES_JSON === undefined) delete process.env.VAULT_ENTRIES_JSON; else process.env.VAULT_ENTRIES_JSON = previous.VAULT_ENTRIES_JSON;
+  }
+}
+
+async function post(base, fields, headers = {}) {
+  const body = new URLSearchParams(fields).toString();
+  return fetch(`${base}/vault`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: base, ...headers }, body, redirect: 'manual' });
+}
+
+const configured = { VAULT_PASSPHRASE: SECRET, VAULT_ENTRIES_JSON: JSON.stringify([{ title: '<note>', text: PRIVATE_MARKER + ' <script>bad</script>' }]) };
+
+test('missing passphrase fails closed with setup state and no private bytes', async () => {
+  await withServer(async base => {
+    const response = await fetch(`${base}/api/vault`);
+    const body = await response.text();
+    assert.equal(response.status, 503);
+    assert.match(body, /Not set up yet/);
+    assert.doesNotMatch(body, new RegExp(PRIVATE_MARKER));
+    assert.equal(response.headers.get('cache-control').includes('no-store'), true);
+    assert.match(response.headers.get('x-robots-tag'), /noindex/);
+  }, { VAULT_ENTRIES_JSON: JSON.stringify([PRIVATE_MARKER]) });
+});
+
+test('wrong passphrase gets no private content', async () => {
+  await withServer(async base => {
+    const response = await post(base, { action: 'login', passphrase: 'wrong' });
+    const body = await response.text();
+    assert.equal(response.status, 200);
+    assert.match(body, /did not unlock/);
+    assert.doesNotMatch(body, new RegExp(PRIVATE_MARKER));
+    assert.equal(response.headers.get('set-cookie'), null);
+  }, configured);
+});
+
+test('valid session receives escaped private text and secure session cookie', async () => {
+  await withServer(async base => {
+    const response = await post(base, { action: 'login', passphrase: SECRET });
+    const body = await response.text();
+    assert.equal(response.status, 200);
+    assert.match(body, /synthetic private writing marker/);
+    assert.match(body, /&lt;note&gt;/);
+    assert.doesNotMatch(body, /<script>bad<\/script>/);
+    const cookie = response.headers.get('set-cookie');
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /Secure/);
+    assert.match(cookie, /SameSite=Strict/);
+    const session = cookie.match(/__Host-vault_session=([^;]+)/)[1];
+    const authorized = await fetch(`${base}/api/vault`, { headers: { cookie: `__Host-vault_session=${session}` } });
+    assert.match(await authorized.text(), /synthetic private writing marker/);
+  }, configured);
+});
+
+test('expired and modified tokens do not authorize and receive no private bytes', async () => {
+  await withServer(async base => {
+    const expired = createToken(SECRET, Math.floor(Date.now() / 1000) - 1);
+    const modified = createToken(SECRET).replace(/.$/, character => character === 'a' ? 'b' : 'a');
+    for (const token of [expired, modified]) {
+      const response = await fetch(`${base}/api/vault`, { headers: { cookie: `__Host-vault_session=${token}` } });
+      const body = await response.text();
+      assert.equal(response.status, 200);
+      assert.match(body, /Enter the shared passphrase/);
+      assert.doesNotMatch(body, new RegExp(PRIVATE_MARKER));
+    }
+  }, configured);
+});
+
+test('logged-out and direct function requests never disclose private entries', async () => {
+  await withServer(async base => {
+    for (const path of ['/vault', '/api/vault']) {
+      const response = await fetch(`${base}${path}`);
+      const body = await response.text();
+      assert.equal(response.status, 200);
+      assert.match(body, /The Vault/);
+      assert.doesNotMatch(body, new RegExp(PRIVATE_MARKER));
+    }
+  }, configured);
+});
+
+test('malformed private store fails closed', async () => {
+  await withServer(async base => {
+    const response = await fetch(`${base}/api/vault`);
+    assert.equal(response.status, 503);
+    assert.match(await response.text(), /Temporarily unavailable/);
+  }, { VAULT_PASSPHRASE: SECRET, VAULT_ENTRIES_JSON: '{bad json' });
+});
+
+test('logout clears the secure session cookie', async () => {
+  await withServer(async base => {
+    const response = await post(base, { action: 'logout' });
+    assert.match(response.headers.get('set-cookie'), /Max-Age=0/);
+    assert.match(response.headers.get('set-cookie'), /Secure/);
+    assert.doesNotMatch(await response.text(), new RegExp(PRIVATE_MARKER));
+  }, configured);
+});
+
+
+test('weak configured passphrases do not enable access', async () => {
+  await withServer(async base => {
+    assert.equal((await fetch(base + '/vault')).status, 503);
+  }, { VAULT_PASSPHRASE: 'short' });
+});
+
+test('cross-origin login does not issue a session', async () => {
+  await withServer(async base => {
+    const response = await post(base, { action: 'login', passphrase: SECRET }, { origin: 'https://example.com' });
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get('set-cookie'), null);
+    assert.doesNotMatch(await response.text(), new RegExp(PRIVATE_MARKER));
+  }, configured);
+});
