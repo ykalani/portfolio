@@ -10,6 +10,11 @@
     { "source": "/experience", "destination": "/experiences", "permanent": true },
     { "source": "/experience.html", "destination": "/experiences", "permanent": true }
   ],
+  "headers": [
+    {"source": "/", "headers": [{"key": "x-vercel-enable-rewrite-caching", "value": "0"}]},
+    {"source": "/:page(experiences|projects|writing|tech-blog|bookshelf|about)", "headers": [{"key": "x-vercel-enable-rewrite-caching", "value": "0"}]},
+    {"source": "/ui/:file(photo.css|postcard.css|mobile.css)", "headers": [{"key": "x-vercel-enable-rewrite-caching", "value": "0"}]}
+  ],
   "rewrites": [
     { "source": "/", "destination": "https://postcardfolio.vercel.app/" },
     { "source": "/:page(experiences|projects|writing|tech-blog|bookshelf|about|credits)", "destination": "https://postcardfolio.vercel.app/:page" },
