@@ -463,14 +463,14 @@ async function handleRequest(req, res) {
       return;
     }
 
-    if (req.url === "/links" || req.url === "/links/") {
-      res.statusCode = 301;
-      res.setHeader("Location", "/profiles");
+    const pathname = req.url.split("?")[0];
+    if (pathname === "/links" || pathname === "/links/") {
+      res.statusCode = 302;
+      res.setHeader("Location", "/?about=1");
       res.end();
       return;
     }
 
-    const pathname = req.url.split("?")[0];
     const requestPath = pathname === "/" || pathname === "/old" || pathname === "/old/"
       ? "/old.html"
       : pathname;
